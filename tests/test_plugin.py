@@ -215,6 +215,13 @@ class PluginTests(unittest.TestCase):
 				any(isinstance(item, wx.StaticText) for item in rows[0].children),
 				control,
 			)
+		# Focus lands on the text field inside each SpinCtrlDouble, which Windows
+		# cannot label by itself, so its name must be set explicitly.
+		for control, name in (
+			(panel.depthControl, "Ducking volume multiplier (0.00 to 1.00):"),
+			(panel.depthAdjustmentStepControl, "Ducking volume adjustment step (0.0001 to 1.0000):"),
+		):
+			self.assertEqual(control.labeledTextField.accessible.GetName(0), (wx.ACC_OK, name))
 		for name in (
 			"attackTimeControl",
 			"releaseTimeControl",
@@ -224,6 +231,45 @@ class PluginTests(unittest.TestCase):
 			self.assertIsInstance(getattr(panel, name), wx.SpinCtrl, name)
 		self.assertEqual(len(panel.cycleModesList.choices), self.module.MODE_COUNT)
 		self.assertTrue(panel.cycleModesList.GetCheckedItems())
+
+	def test_settings_panel_saves_and_applies_customized_values(self):
+		"""Pressing OK or Apply must store every setting and reach the ducker.
+
+		An exception in ``onSave`` stops NVDA from closing its settings dialog,
+		after which the dialog cannot be opened again until NVDA restarts.
+		"""
+		fakes = _makeFakeGui()
+		wx = fakes["wx"]
+		with patch.dict(sys.modules, fakes):
+			self.module.GlobalPlugin._registerSettingsPanel(self.plugin)
+		panelClass = self.plugin._patches.settingsPanelClass
+		panel = panelClass.__new__(panelClass)
+		panelClass.makeSettings(panel, wx.BoxSizer(wx.VERTICAL))
+
+		panel.depthControl.value = 0.35
+		panel.attackTimeControl.value = 200
+		panel.releaseTimeControl.value = 900
+		panel.depthAdjustmentStepControl.value = 0.1
+		panel.attackAdjustmentStepControl.value = 10
+		panel.releaseAdjustmentStepControl.value = 20
+		panel.cycleModesList.Check(1, False)
+		self.ducker.configure.reset_mock()
+
+		self.assertTrue(panel.isValid())
+		panel.onSave()
+
+		self.assertEqual(self.section, {
+			"duckingDepth": 35.0,
+			"attackTime": 200,
+			"releaseTime": 900,
+			"depthAdjustmentStep": 0.1,
+			"attackAdjustmentStepMs": 10,
+			"releaseAdjustmentStepMs": 20,
+			"includedModes": [0, 2, 3, 4],
+		})
+		self.ducker.configure.assert_called_once_with(
+			sessionDucker.AudioDuckingConfig(0.35, 200, 900),
+		)
 
 
 def _makeFakeGui():
@@ -274,6 +320,21 @@ def _makeFakeGui():
 		def GetValue(self):
 			return self.value
 
+	class TextCtrl(Window):
+		accessible = None
+
+		def SetAccessible(self, accessible):
+			self.accessible = accessible
+
+	class Accessible:
+		def __init__(self, window=None):
+			self.window = window
+
+	class Control(Window):
+		@staticmethod
+		def RemoveMnemonics(text):
+			return text.replace("&", "")
+
 	class SpinCtrl(_ValueCtrl):
 		pass
 
@@ -282,6 +343,11 @@ def _makeFakeGui():
 		def __init__(self, parent=None, **kwargs):
 			super().__init__(parent, **kwargs)
 			self.digits = None
+
+		def GetChildren(self):
+			# wx builds the nested field in C++, so each lookup may return a new
+			# Python wrapper. Only one the add-on holds on to keeps its name.
+			return [TextCtrl(self), Window(self)]
 
 		def SetDigits(self, digits):
 			self.digits = digits
@@ -305,9 +371,6 @@ def _makeFakeGui():
 		def SetSelection(self, index):
 			self.selection = index
 
-	class TextCtrl(Window):
-		pass
-
 	class Choice(Window):
 		pass
 
@@ -317,6 +380,9 @@ def _makeFakeGui():
 	for cls in (Window, StaticText, SpinCtrl, SpinCtrlDouble, ListBox, TextCtrl, Choice, CheckBox):
 		setattr(wx, cls.__name__, cls)
 	wx.BoxSizer = Sizer
+	wx.Accessible = Accessible
+	wx.Control = Control
+	wx.ACC_OK = 0
 
 	# --- gui.guiHelper ---------------------------------------------------
 	guiHelper = types.ModuleType("gui.guiHelper")

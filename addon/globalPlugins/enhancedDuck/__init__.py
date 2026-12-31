@@ -230,12 +230,27 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		self._registerSettingsPanel()
 
 	def _registerSettingsPanel(self):
+		plugin = self
 		try:
 			import wx
 			from gui import guiHelper, nvdaControls, settingsDialogs
 		except Exception:
 			log.exception("Enhanced Duck: could not load the settings panel")
 			return
+
+		class LabeledTextAccessible(wx.Accessible):
+			"""Give a text field an explicit accessible name.
+
+			Everything not overridden here falls back to the native edit control,
+			so its role, value and states are still reported normally.
+			"""
+
+			def __init__(self, window, name):
+				super().__init__(window)
+				self._name = name
+
+			def GetName(self, childId):
+				return (wx.ACC_OK, self._name)
 
 		def addLabeledSpinCtrlDouble(panel, helper, labelText, **kwargs):
 			"""Lay out a label and a ``wx.SpinCtrlDouble`` inside ``helper``.
@@ -248,9 +263,21 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			which in turn leaves NVDA's settings dialog half-built and unopenable.
 			This mirrors the horizontal layout NVDA itself uses for a label and its
 			associated control.
+
+			``wx.SpinCtrlDouble`` is also a container: focus lands on a text field
+			nested inside it. Windows names an edit field after the static text
+			preceding it among its own siblings, and that field has none, so a
+			screen reader would announce it without a label. Name it explicitly.
 			"""
 			label = wx.StaticText(panel, label=labelText)
 			control = wx.SpinCtrlDouble(panel, **kwargs)
+			accessibleName = wx.Control.RemoveMnemonics(labelText)
+			for child in control.GetChildren():
+				if isinstance(child, wx.TextCtrl):
+					child.SetAccessible(LabeledTextAccessible(child, accessibleName))
+					# wx created this field, so nothing else keeps its Python wrapper
+					# alive. Losing the wrapper would lose the name along with it.
+					control.labeledTextField = child
 			sizer = wx.BoxSizer(wx.HORIZONTAL)
 			sizer.Add(label, flag=wx.ALIGN_CENTER_VERTICAL)
 			sizer.AddSpacer(guiHelper.SPACE_BETWEEN_ASSOCIATED_CONTROL_HORIZONTAL)
